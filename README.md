@@ -54,8 +54,7 @@ must succeed.
 
 - `charly.yml` — the `direnv:` candy entity (the package, the `shell:` block,
   the `check:` assertions) and the embedded `direnv-skill:` skill entity.
-- `CHANGELOG/` — per-CalVer release notes.
-- `.github/workflows/tag-on-merge.yml` — CalVer tag + `CHANGELOG/` on merge.
+- `.github/workflows/tag-on-merge.yml` — the CalVer tag at every merge commit.
 - `README.md` — this user overview.
 
 ## Related
