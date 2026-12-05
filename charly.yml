@@ -14,11 +14,12 @@ direnv:
             writes the per-user ~/.config/fish/conf.d/charly-direnv.fish.
             `sh` is intentionally opted OUT (`sh: {}`): upstream `direnv hook`
             supports bash/zsh/fish/tcsh but NOT `sh`, so `direnv hook sh` errors
-            on every shell that sources it. The scenarios assert the
-            installed/runnable binary in every venue, the baked drop-ins at
-            `context: [build]`, and the deploy venue's OWN wiring at
-            `context: [runtime]` — so a missing package, a missing shell wiring on
-            EITHER venue, or a shipped `sh` hook fails.
+            on every shell that sources it. The checks assert the installed,
+            runnable binary, and the wiring of the venue the candy was installed
+            into: one venue-branching check that runs as an artifact check (the
+            image's instance, or a `local` venue right after the install) and as
+            a deployment check — so a missing package, a missing shell wiring in
+            EITHER venue shape, or a shipped `sh` hook fails.
         package:
             - direnv
         # Shell hooks installed declaratively via the shell: schema (2026-05).
@@ -36,20 +37,17 @@ direnv:
                     direnv hook fish | source
             sh: {}
         plan:
-            # The shell wiring the shell: block produces is VENUE-SHAPED, so each half is
-            # asserted at the venue that emits it (deploykit.CompileShellSnippetSteps →
-            # shellSnippetDestination; sdk/kit/walk.go:walkShellSnippet):
+            # The shell wiring the shell: block produces is VENUE-SHAPED (deploykit
+            # shellSnippetDestination):
             #   container image (`charly box build`) → /etc/profile.d/charly-direnv-<shell>.sh
             #                                         + /etc/fish/conf.d/charly-direnv.fish
             #   `target: local` / `target: vm`       → managed blocks in ~/.bashrc / ~/.zshrc
             #                                         + ~/.config/fish/conf.d/charly-direnv.fish
-            # The image half is a BUILD artifact, hence `context: [build]` (the documented
-            # rule: .dsh/skills/check/references/beds-and-r10.md:661). The machine half is
-            # asserted at `context: [runtime]` — the LIVE context; a `check:` step scoped
-            # `context: [deploy]` is active in NEITHER check mode (opencharly/opencharly#413).
-            # An unscoped `check:` step runs in BOTH modes, so an image-shaped assertion
-            # red-blocks every `local:` / vm venue that composes the candy
-            # (opencharly/layer-direnv#7, measured on distro-arch#52's bed).
+            # A candy's artifact checks run wherever its install is applied — in the
+            # image's artifact instance, and in a `local` (or inner `local`) venue right
+            # after the install (DESIGN §16.5) — so every wiring assertion holds in BOTH
+            # shapes: the one step below branches on the venue marker and asserts that
+            # venue's own wiring, as an artifact check and as a deployment check.
             - check: the direnv binary is installed at /usr/bin/direnv for the .envrc/.secrets autoload workflow
               file:
                 file: /usr/bin/direnv
@@ -57,51 +55,10 @@ direnv:
             - check: direnv reports its version without error
               exit_status: 0
               command: /usr/bin/direnv version
-            # --- the container-image half: the drop-ins `charly box build` bakes ---
-            - check: the bash shell-init drop-in EVALs the direnv hook, guarded to bash only (the guard stops bash from running the zsh drop-in, which /etc/profile also sources)
-              context:
-                - build
-              file:
-                # candy name is direnv, not layer-direnv — the shell: schema emits charly-direnv-*
-                file: /etc/profile.d/charly-direnv-bash.sh
-                exists: true
-                contains:
-                    - 'eval "$(direnv hook bash)"'
-                    - "BASH_VERSION"
-            - check: the zsh shell-init drop-in EVALs the direnv zsh hook, guarded to zsh only
-              context:
-                - build
-              file:
-                file: /etc/profile.d/charly-direnv-zsh.sh
-                exists: true
-                contains:
-                    - 'eval "$(direnv hook zsh)"'
-                    - "ZSH_VERSION"
-            - check: NO sh drop-in is baked — `direnv hook sh` is not a valid target, so the sh:{} opt-out must suppress /etc/profile.d/charly-direnv-sh.sh (a file here means the invalid hook ships and errors on every sh)
-              id: direnv-no-sh-dropin
-              context:
-                - build
-              exit_status: 0
-              command: test ! -e /etc/profile.d/charly-direnv-sh.sh
-            - check: the zsh drop-in is guarded to zsh — sourcing it under bash must produce zero errors (the zsh body uses zsh-only syntax, so an unguarded drop-in errors under bash; this is the observable cross-shell regression)
-              id: direnv-zsh-guard-inert-under-bash
-              context:
-                - build
-              stdout:
-                - equals: "0"
-              command: bash -c '. /etc/profile.d/charly-direnv-zsh.sh 2>&1' | grep -cE 'not found|syntax error|unknown target' || true
-            - check: the fish shell-init drop-in is baked into its conf.d and sources the direnv fish hook
-              context:
-                - build
-              file:
-                file: /etc/fish/conf.d/charly-direnv.fish
-                exists: true
-                contains:
-                    - "direnv hook fish"
-            # --- the machine half: what a `local:` / vm venue's own deploy writes ---
-            - check: the direnv hook is wired at the DEPLOY venue — an image venue carries the baked drop-ins, a host/VM venue carries the managed ~/.bashrc + ~/.zshrc blocks and the per-user fish conf.d drop-in, and the sh:{} opt-out holds at both. The venue marker picks the branch, so a venue with NO wiring fails either way.
+            - check: the direnv hook is wired for bash, zsh and fish where the candy was installed — an image carries the baked drop-ins (each POSIX one guarded to its own shell, the zsh one inert under bash), a host/VM venue carries the managed ~/.bashrc + ~/.zshrc blocks and the per-user fish conf.d drop-in, and the sh:{} opt-out holds at both. The venue marker picks the branch, so a venue with NO wiring fails either way.
               id: direnv-hook-wired-at-venue
               context:
+                - build
                 - runtime
               exit_status: 0
               stdout:
@@ -116,9 +73,16 @@ direnv:
                 if [ -e /etc/profile.d/charly-direnv-bash.sh ]; then
                   venue=image
                   need /etc/profile.d/charly-direnv-bash.sh 'eval "$(direnv hook bash)"'
+                  need /etc/profile.d/charly-direnv-bash.sh 'BASH_VERSION'
                   need /etc/profile.d/charly-direnv-zsh.sh 'eval "$(direnv hook zsh)"'
+                  need /etc/profile.d/charly-direnv-zsh.sh 'ZSH_VERSION'
                   need /etc/fish/conf.d/charly-direnv.fish 'direnv hook fish'
                   [ ! -e /etc/profile.d/charly-direnv-sh.sh ] || missing="$missing /etc/profile.d/charly-direnv-sh.sh(invalid sh hook)"
+                  # /etc/profile sources every *.sh in every POSIX login shell, so the zsh
+                  # drop-in must be inert under bash: sourcing it there prints no error.
+                  if [ -f /etc/profile.d/charly-direnv-zsh.sh ] && bash -c '. /etc/profile.d/charly-direnv-zsh.sh' 2>&1 | grep -qE 'not found|syntax error|unknown target'; then
+                    missing="$missing /etc/profile.d/charly-direnv-zsh.sh(errors under bash)"
+                  fi
                 else
                   venue=host
                   need "$HOME/.bashrc" '# opencharly:begin direnv'
